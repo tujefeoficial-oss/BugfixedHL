@@ -22,8 +22,12 @@ jobs:
         run: |
           $sdk = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1).Name
           if (-not $sdk) { $sdk = "10.0.22621.0" }
-          msbuild multiplayer.sln -target:client -p:Configuration=Release -p:Platform=Win32 -p:WindowsTargetPlatformVersion=$sdk -p:PreferredToolArchitecture=x86
-          msbuild multiplayer.sln -target:hl -p:Configuration=Release -p:Platform=Win32 -p:WindowsTargetPlatformVersion=$sdk -p:PreferredToolArchitecture=x86
+          $toolset = "v145"
+          if (-not (Test-Path "C:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Microsoft\VC\v145")) {
+            $toolset = "v143"
+          }
+          msbuild multiplayer.sln -target:client -p:Configuration=Release -p:Platform=Win32 -p:WindowsTargetPlatformVersion=$sdk -p:PlatformToolset=$toolset -p:PreferredToolArchitecture=x86
+          msbuild multiplayer.sln -target:hl -p:Configuration=Release -p:Platform=Win32 -p:WindowsTargetPlatformVersion=$sdk -p:PlatformToolset=$toolset -p:PreferredToolArchitecture=x86
 
       - name: Collect binaries
         shell: pwsh
