@@ -2,7 +2,7 @@
 //
 // Purpose: 
 //
-// $NoKeywords: $
+// $NoKeywords:$
 //=============================================================================
 
 #include "hud.h"
@@ -136,6 +136,18 @@ DWORD		joy_numbuttons;
 
 static JOYINFOEX	ji;
 
+static void ResetMouseDeltas( void )
+{
+	mouse_x = 0.0f;
+	mouse_y = 0.0f;
+	old_mouse_x = 0.0f;
+	old_mouse_y = 0.0f;
+	mx_accum = 0.0f;
+	my_accum = 0.0f;
+	diffYaw = 0.0f;
+	diffPitch = 0.0f;
+}
+
 void Force_CenterView_f (void)
 {
 	vec3_t viewangles;
@@ -165,6 +177,7 @@ void DLLEXPORT IN_ActivateMouse (void)
 	if (!mouseinitialized)
 		return;
 
+	ResetMouseDeltas();
 	mouseactive = 1;
 	g_iMouseInGame = 1;
 }
@@ -176,8 +189,7 @@ void DLLEXPORT IN_DeactivateMouse (void)
 
 	mouseactive = 0;
 	g_iMouseInGame = 0;
-	mx_accum = 0;
-	my_accum = 0;
+	ResetMouseDeltas();
 }
 
 void IN_StartupMouse (void)
@@ -190,6 +202,7 @@ void IN_StartupMouse (void)
 
 	mouseinitialized = 1;
 	mouse_buttons = MOUSE_BUTTON_COUNT;
+	ResetMouseDeltas();
 }
 
 void IN_Shutdown (void)
@@ -205,8 +218,7 @@ void IN_GetMousePos( int *mx, int *my )
 
 void IN_ResetMouse( void )
 {
-	mx_accum = 0;
-	my_accum = 0;
+	ResetMouseDeltas();
 }
 
 void DLLEXPORT IN_MouseEvent (int mstate)
@@ -280,8 +292,7 @@ void IN_MouseMove ( float frametime, usercmd_t *cmd)
 
 	gEngfuncs.GetViewAngles( (float *)viewangles );
 
-	if ( in_mlook.state & 1)
-		V_StopPitchDrift ();
+	V_StopPitchDrift ();
 
 	if ( !iMouseInUse && !g_iVisibleMouse && !gHUD.m_iIntermission && CheckIsMouseInGame() )
 	{
@@ -289,8 +300,8 @@ void IN_MouseMove ( float frametime, usercmd_t *cmd)
 
 		mx = (float)dx + mx_accum;
 		my = (float)dy + my_accum;
-		mx_accum = 0;
-		my_accum = 0;
+		mx_accum = 0.0f;
+		my_accum = 0.0f;
 
 		if (m_filter->value)
 		{
@@ -308,40 +319,29 @@ void IN_MouseMove ( float frametime, usercmd_t *cmd)
 
 		IN_ScaleMouse( &mouse_x, &mouse_y );
 
-		if ( (in_strafe.state & 1) || (lookstrafe->value && (in_mlook.state & 1) ))
+		if ( (in_strafe.state & 1) || (lookstrafe->value && (in_mlook.state & 1)) )
+		{
 			cmd->sidemove += m_side->value * mouse_x;
+		}
 		else
+		{
 			viewangles[YAW] -= m_yaw->value * mouse_x;
+		}
 
-		if ( (in_mlook.state & 1) && !(in_strafe.state & 1))
+		if ( !(in_strafe.state & 1) )
 		{
 			viewangles[PITCH] += m_pitch->value * mouse_y;
 			if (viewangles[PITCH] > cl_pitchdown->value)
 			{
 				viewangles[PITCH] = cl_pitchdown->value;
-				diffPitch = 0;
 			}
 			if (viewangles[PITCH] < -cl_pitchup->value)
 			{
 				viewangles[PITCH] = -cl_pitchup->value;
-				diffPitch = 0;
 			}
 		}
-		else
-		{
-			if ((in_strafe.state & 1) && gEngfuncs.IsNoClipping() )
-				cmd->upmove -= m_forward->value * mouse_y;
-			else
-				cmd->forwardmove -= m_forward->value * mouse_y;
-		}
 
-		float yaw = anglemod(viewangles[YAW] + diffYaw);
-		diffYaw = viewangles[YAW] + diffYaw - yaw;
-		viewangles[YAW] = yaw;
-		float pitch = anglemod(viewangles[PITCH] + diffPitch);
-		if (pitch > 180.0f) pitch -= 360.0f;
-		diffPitch = viewangles[PITCH] + diffPitch - pitch;
-		viewangles[PITCH] = pitch;
+		viewangles[YAW] = anglemod(viewangles[YAW]);
 	}
 
 	gEngfuncs.SetViewAngles( (float *)viewangles );
@@ -360,14 +360,11 @@ void DLLEXPORT IN_Accumulate (void)
 
 void DLLEXPORT IN_ClearStates (void)
 {
+	ResetMouseDeltas();
+	mouse_oldbuttonstate = 0;
+
 	if ( !mouseactive )
 		return;
-
-	mx_accum = 0;
-	my_accum = 0;
-	diffYaw = 0;
-	diffPitch = 0;
-	mouse_oldbuttonstate = 0;
 }
 
 void IN_StartupJoystick (void)
@@ -397,306 +394,4 @@ void IN_StartupJoystick (void)
 			break;
 	}
 
-	if (mmr != JOYERR_NOERROR)
-	{
-		gEngfuncs.Con_DPrintf ("joystick not found -- no valid joysticks (%x)\n\n", mmr);
-		return;
-	}
-
-	memset (&jc, 0, sizeof(jc));
-	if ((mmr = joyGetDevCaps (joy_id, &jc, sizeof(jc))) != JOYERR_NOERROR)
-	{
-		gEngfuncs.Con_DPrintf ("joystick not found -- invalid joystick capabilities (%x)\n\n", mmr);
-		return;
-	}
-
-	joy_numbuttons = jc.wNumButtons;
-	joy_haspov = jc.wCaps & JOYCAPS_HASPOV;
-	joy_oldbuttonstate = joy_oldpovstate = 0;
-
-	gEngfuncs.Con_Printf ("joystick found\n\n");
-	joy_avail = 1;
-	joy_advancedinit = 0;
-}
-
-PDWORD RawValuePointer (int axis)
-{
-	switch (axis)
-	{
-	case JOY_AXIS_X: return &ji.dwXpos;
-	case JOY_AXIS_Y: return &ji.dwYpos;
-	case JOY_AXIS_Z: return &ji.dwZpos;
-	case JOY_AXIS_R: return &ji.dwRpos;
-	case JOY_AXIS_U: return &ji.dwUpos;
-	case JOY_AXIS_V: return &ji.dwVpos;
-	}
-	return &ji.dwXpos;
-}
-
-void Joy_AdvancedUpdate_f (void)
-{
-	int	i;
-	DWORD dwTemp;
-
-	for (i = 0; i < JOY_MAX_AXES; i++)
-	{
-		dwAxisMap[i] = AxisNada;
-		dwControlMap[i] = JOY_ABSOLUTE_AXIS;
-		pdwRawValue[i] = RawValuePointer(i);
-	}
-
-	if( joy_advanced->value == 0.0)
-	{
-		dwAxisMap[JOY_AXIS_X] = AxisTurn;
-		dwAxisMap[JOY_AXIS_Y] = AxisForward;
-	}
-	else
-	{
-		if ( strcmp ( joy_name->string, "joystick") != 0 )
-			gEngfuncs.Con_Printf ("\n%s configured\n\n", joy_name->string);
-
-		dwTemp = (DWORD) joy_advaxisx->value;
-		dwAxisMap[JOY_AXIS_X] = dwTemp & 0x0000000f;
-		dwControlMap[JOY_AXIS_X] = dwTemp & JOY_RELATIVE_AXIS;
-		dwTemp = (DWORD) joy_advaxisy->value;
-		dwAxisMap[JOY_AXIS_Y] = dwTemp & 0x0000000f;
-		dwControlMap[JOY_AXIS_Y] = dwTemp & JOY_RELATIVE_AXIS;
-		dwTemp = (DWORD) joy_advaxisz->value;
-		dwAxisMap[JOY_AXIS_Z] = dwTemp & 0x0000000f;
-		dwControlMap[JOY_AXIS_Z] = dwTemp & JOY_RELATIVE_AXIS;
-		dwTemp = (DWORD) joy_advaxisr->value;
-		dwAxisMap[JOY_AXIS_R] = dwTemp & 0x0000000f;
-		dwControlMap[JOY_AXIS_R] = dwTemp & JOY_RELATIVE_AXIS;
-		dwTemp = (DWORD) joy_advaxisu->value;
-		dwAxisMap[JOY_AXIS_U] = dwTemp & 0x0000000f;
-		dwControlMap[JOY_AXIS_U] = dwTemp & JOY_RELATIVE_AXIS;
-		dwTemp = (DWORD) joy_advaxisv->value;
-		dwAxisMap[JOY_AXIS_V] = dwTemp & 0x0000000f;
-		dwControlMap[JOY_AXIS_V] = dwTemp & JOY_RELATIVE_AXIS;
-	}
-
-	joy_flags = JOY_RETURNCENTERED | JOY_RETURNBUTTONS | JOY_RETURNPOV;
-	for (i = 0; i < JOY_MAX_AXES; i++)
-	{
-		if (dwAxisMap[i] != AxisNada)
-			joy_flags |= dwAxisFlags[i];
-	}
-}
-
-void IN_Commands (void)
-{
-	int		i, key_index;
-	DWORD	buttonstate, povstate;
-
-	if (!joy_avail)
-		return;
-
-	buttonstate = ji.dwButtons;
-	for (i=0 ; i < (int)joy_numbuttons ; i++)
-	{
-		if ( (buttonstate & (1<<i)) && !(joy_oldbuttonstate & (1<<i)) )
-		{
-			key_index = (i < 4) ? K_JOY1 : K_AUX1;
-			gEngfuncs.Key_Event (key_index + i, 1);
-		}
-
-		if ( !(buttonstate & (1<<i)) && (joy_oldbuttonstate & (1<<i)) )
-		{
-			key_index = (i < 4) ? K_JOY1 : K_AUX1;
-			gEngfuncs.Key_Event (key_index + i, 0);
-		}
-	}
-	joy_oldbuttonstate = buttonstate;
-
-	if (joy_haspov)
-	{
-		povstate = 0;
-		if(ji.dwPOV != JOY_POVCENTERED)
-		{
-			if (ji.dwPOV == JOY_POVFORWARD) povstate |= 0x01;
-			if (ji.dwPOV == JOY_POVRIGHT)  povstate |= 0x02;
-			if (ji.dwPOV == JOY_POVBACKWARD) povstate |= 0x04;
-			if (ji.dwPOV == JOY_POVLEFT)   povstate |= 0x08;
-		}
-		for (i=0 ; i < 4 ; i++)
-		{
-			if ( (povstate & (1<<i)) && !(joy_oldpovstate & (1<<i)) )
-				gEngfuncs.Key_Event (K_AUX29 + i, 1);
-
-			if ( !(povstate & (1<<i)) && (joy_oldpovstate & (1<<i)) )
-				gEngfuncs.Key_Event (K_AUX29 + i, 0);
-		}
-		joy_oldpovstate = povstate;
-	}
-}
-
-int IN_ReadJoystick (void)
-{
-	memset (&ji, 0, sizeof(ji));
-	ji.dwSize = sizeof(ji);
-	ji.dwFlags = joy_flags;
-
-	if (joyGetPosEx (joy_id, &ji) == JOYERR_NOERROR)
-	{
-		if (joy_wwhack1->value != 0.0)
-			ji.dwUpos += 100;
-		return 1;
-	}
-	return 0;
-}
-
-void IN_JoyMove ( float frametime, usercmd_t *cmd )
-{
-	float	speed, aspeed;
-	float	fAxisValue, fTemp;
-	int		i;
-	vec3_t viewangles;
-
-	gEngfuncs.GetViewAngles( (float *)viewangles );
-
-	if( joy_advancedinit != 1 )
-	{
-		Joy_AdvancedUpdate_f();
-		joy_advancedinit = 1;
-	}
-
-	if (!joy_avail || !in_joystick->value)
-		return;
-
-	if (IN_ReadJoystick () != 1)
-		return;
-
-	speed = (in_speed.state & 1) ? cl_movespeedkey->value : 1.0f;
-	aspeed = speed * frametime;
-
-	for (i = 0; i < JOY_MAX_AXES; i++)
-	{
-		fAxisValue = (float) *pdwRawValue[i] - 32768.0f;
-
-		if (joy_wwhack2->value != 0.0)
-		{
-			if (dwAxisMap[i] == AxisTurn)
-			{
-				fTemp = 300.0f * pow(fabs(fAxisValue) / 800.0f, 1.3f);
-				if (fTemp > 14000.0f)
-					fTemp = 14000.0f;
-				fAxisValue = (fAxisValue > 0.0f) ? fTemp : -fTemp;
-			}
-		}
-
-		fAxisValue /= 32768.0f;
-
-		switch (dwAxisMap[i])
-		{
-		case AxisForward:
-			if ((joy_advanced->value == 0.0) && (in_jlook.state & 1))
-			{
-				if (fabs(fAxisValue) > joy_pitchthreshold->value)
-				{
-					if (m_pitch->value < 0.0)
-						viewangles[PITCH] -= (fAxisValue * joy_pitchsensitivity->value) * aspeed * cl_pitchspeed->value;
-					else
-						viewangles[PITCH] += (fAxisValue * joy_pitchsensitivity->value) * aspeed * cl_pitchspeed->value;
-					V_StopPitchDrift();
-				}
-				else if(lookspring->value == 0.0)
-					V_StopPitchDrift();
-			}
-			else if (fabs(fAxisValue) > joy_forwardthreshold->value)
-				cmd->forwardmove += (fAxisValue * joy_forwardsensitivity->value) * speed * cl_forwardspeed->value;
-			break;
-
-		case AxisSide:
-			if (fabs(fAxisValue) > joy_sidethreshold->value)
-				cmd->sidemove += (fAxisValue * joy_sidesensitivity->value) * speed * cl_sidespeed->value;
-			break;
-
-		case AxisTurn:
-			if ((in_strafe.state & 1) || (lookstrafe->value && (in_jlook.state & 1)))
-			{
-				if (fabs(fAxisValue) > joy_sidethreshold->value)
-					cmd->sidemove -= (fAxisValue * joy_sidesensitivity->value) * speed * cl_sidespeed->value;
-			}
-			else if (fabs(fAxisValue) > joy_yawthreshold->value)
-			{
-				if(dwControlMap[i] == JOY_ABSOLUTE_AXIS)
-					viewangles[YAW] += (fAxisValue * joy_yawsensitivity->value) * aspeed * cl_yawspeed->value;
-				else
-					viewangles[YAW] += (fAxisValue * joy_yawsensitivity->value) * speed * 180.0f;
-			}
-			break;
-
-		case AxisLook:
-			if (in_jlook.state & 1)
-			{
-				if (fabs(fAxisValue) > joy_pitchthreshold->value)
-				{
-					if(dwControlMap[i] == JOY_ABSOLUTE_AXIS)
-						viewangles[PITCH] += (fAxisValue * joy_pitchsensitivity->value) * aspeed * cl_pitchspeed->value;
-					else
-						viewangles[PITCH] += (fAxisValue * joy_pitchsensitivity->value) * speed * 180.0f;
-					V_StopPitchDrift();
-				}
-				else if( lookspring->value == 0.0 )
-					V_StopPitchDrift();
-			}
-			break;
-
-		default:
-			break;
-		}
-	}
-
-	if (viewangles[PITCH] > cl_pitchdown->value)
-		viewangles[PITCH] = cl_pitchdown->value;
-	if (viewangles[PITCH] < -cl_pitchup->value)
-		viewangles[PITCH] = -cl_pitchup->value;
-
-	gEngfuncs.SetViewAngles( (float *)viewangles );
-}
-
-void IN_Move ( float frametime, usercmd_t *cmd)
-{
-	if ( !iMouseInUse && mouseactive )
-		IN_MouseMove ( frametime, cmd);
-
-	IN_JoyMove ( frametime, cmd);
-}
-
-void IN_Init (void)
-{
-	m_input					= gEngfuncs.pfnRegisterVariable ( "m_input","1", FCVAR_ARCHIVE );
-	m_filter				= gEngfuncs.pfnRegisterVariable ( "m_filter","0", FCVAR_ARCHIVE );
-	sensitivity				= gEngfuncs.pfnRegisterVariable ( "sensitivity","3", FCVAR_ARCHIVE );
-
-	in_joystick				= gEngfuncs.pfnRegisterVariable ( "joystick","0", FCVAR_ARCHIVE );
-	joy_name				= gEngfuncs.pfnRegisterVariable ( "joyname", "joystick", 0 );
-	joy_advanced			= gEngfuncs.pfnRegisterVariable ( "joyadvanced", "0", 0 );
-	joy_advaxisx			= gEngfuncs.pfnRegisterVariable ( "joyadvaxisx", "0", 0 );
-	joy_advaxisy			= gEngfuncs.pfnRegisterVariable ( "joyadvaxisy", "0", 0 );
-	joy_advaxisz			= gEngfuncs.pfnRegisterVariable ( "joyadvaxisz", "0", 0 );
-	joy_advaxisr			= gEngfuncs.pfnRegisterVariable ( "joyadvaxisr", "0", 0 );
-	joy_advaxisu			= gEngfuncs.pfnRegisterVariable ( "joyadvaxisu", "0", 0 );
-	joy_advaxisv			= gEngfuncs.pfnRegisterVariable ( "joyadvaxisv", "0", 0 );
-	joy_forwardthreshold	= gEngfuncs.pfnRegisterVariable ( "joyforwardthreshold", "0.15", 0 );
-	joy_sidethreshold		= gEngfuncs.pfnRegisterVariable ( "joysidethreshold", "0.15", 0 );
-	joy_pitchthreshold		= gEngfuncs.pfnRegisterVariable ( "joypitchthreshold", "0.15", 0 );
-	joy_yawthreshold		= gEngfuncs.pfnRegisterVariable ( "joyyawthreshold", "0.15", 0 );
-	joy_forwardsensitivity	= gEngfuncs.pfnRegisterVariable ( "joyforwardsensitivity", "-1.0", 0 );
-	joy_sidesensitivity		= gEngfuncs.pfnRegisterVariable ( "joysidesensitivity", "-1.0", 0 );
-	joy_pitchsensitivity	= gEngfuncs.pfnRegisterVariable ( "joypitchsensitivity", "1.0", 0 );
-	joy_yawsensitivity		= gEngfuncs.pfnRegisterVariable ( "joyyawsensitivity", "-1.0", 0 );
-	joy_wwhack1				= gEngfuncs.pfnRegisterVariable ( "joywwhack1", "0.0", 0 );
-	joy_wwhack2				= gEngfuncs.pfnRegisterVariable ( "joywwhack2", "0.0", 0 );
-
-	m_customaccel			= gEngfuncs.pfnRegisterVariable ( "m_customaccel", "0", FCVAR_ARCHIVE );
-	m_customaccel_scale		= gEngfuncs.pfnRegisterVariable ( "m_customaccel_scale", "0.04", FCVAR_ARCHIVE );
-	m_customaccel_max		= gEngfuncs.pfnRegisterVariable ( "m_customaccel_max", "0", FCVAR_ARCHIVE );
-	m_customaccel_exponent	= gEngfuncs.pfnRegisterVariable ( "m_customaccel_exponent", "1", FCVAR_ARCHIVE );
-
-	gEngfuncs.pfnAddCommand ("force_centerview", Force_CenterView_f);
-	gEngfuncs.pfnAddCommand ("joyadvancedupdate", Joy_AdvancedUpdate_f);
-
-	IN_StartupMouse ();
-	IN_StartupJoystick ();
-}
+	if (
