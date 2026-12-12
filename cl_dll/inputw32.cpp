@@ -70,7 +70,8 @@ int mouse_buttons;
 int mouse_oldbuttonstate;
 
 // Mouse state. Everything here is a per-frame delta except the "prev" sample.
-static float mouse_x, mouse_y;           // delta for this frame (after filter/scale)
+float mouse_x, mouse_y;                  // delta for this frame (after filter/scale)
+float diffYaw, diffPitch;                // referenced by input.cpp (extern)
 static float old_mouse_x, old_mouse_y;   // previous raw delta (for m_filter)
 static int   prev_pos_x, prev_pos_y;     // last cursor sample from the engine
 static bool  have_prev_pos = false;      // false => next sample only seeds prev_pos
@@ -115,7 +116,7 @@ static DWORD dwAxisMap[JOY_MAX_AXES];
 static DWORD dwControlMap[JOY_MAX_AXES];
 static PDWORD pdwRawValue[JOY_MAX_AXES];
 
-static cvar_t *in_joystick;
+cvar_t *in_joystick;
 static cvar_t *joy_name;
 static cvar_t *joy_advanced;
 static cvar_t *joy_advaxisx;
@@ -163,6 +164,8 @@ static void ResetMouseDeltas( void )
 {
 	mouse_x = 0.0f;
 	mouse_y = 0.0f;
+	diffYaw = 0.0f;
+	diffPitch = 0.0f;
 	old_mouse_x = 0.0f;
 	old_mouse_y = 0.0f;
 	have_prev_pos = false;
