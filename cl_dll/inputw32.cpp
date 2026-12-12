@@ -58,6 +58,8 @@ extern cvar_t *cl_pitchspeed;
 extern cvar_t *cl_movespeedkey;
 
 cvar_t *m_input;
+static cvar_t *m_mode;   // 0: delta between cursor samples, 1: delta from window center (+recenter)
+static cvar_t *m_debug;  // 1: print raw cursor/center values to the console
 cvar_t *m_filter;
 cvar_t *sensitivity;
 
@@ -328,20 +330,54 @@ void IN_MouseMove( float frametime, usercmd_t *cmd )
 		return;
 	}
 
-	gEngfuncs.GetMousePosition( &cur_x, &cur_y );
+	int diff_x, diff_y;
 
-	if ( !have_prev_pos )
+	if ( m_mode->value != 0 )
 	{
+		// Mode 1: classic Valve behaviour. Delta = cursor - window center, then
+		// the cursor is put back in the center.
+		POINT pt;
+		int cx = gEngfuncs.GetWindowCenterX();
+		int cy = gEngfuncs.GetWindowCenterY();
+
+		if ( !GetCursorPos( &pt ) )
+			return;
+
+		if ( m_debug->value )
+			gEngfuncs.Con_Printf( "m_mode 1: cursor %d %d center %d %d\n", (int)pt.x, (int)pt.y, cx, cy );
+
+		SetCursorPos( cx, cy );
+
+		if ( !have_prev_pos )
+		{
+			have_prev_pos = true;
+			return;
+		}
+
+		diff_x = pt.x - cx;
+		diff_y = pt.y - cy;
+	}
+	else
+	{
+		// Mode 0: difference between two consecutive engine cursor samples.
+		gEngfuncs.GetMousePosition( &cur_x, &cur_y );
+
+		if ( m_debug->value )
+			gEngfuncs.Con_Printf( "m_mode 0: pos %d %d\n", cur_x, cur_y );
+
+		if ( !have_prev_pos )
+		{
+			prev_pos_x = cur_x;
+			prev_pos_y = cur_y;
+			have_prev_pos = true;
+			return;
+		}
+
+		diff_x = cur_x - prev_pos_x;
+		diff_y = cur_y - prev_pos_y;
 		prev_pos_x = cur_x;
 		prev_pos_y = cur_y;
-		have_prev_pos = true;
-		return;
 	}
-
-	int diff_x = cur_x - prev_pos_x;
-	int diff_y = cur_y - prev_pos_y;
-	prev_pos_x = cur_x;
-	prev_pos_y = cur_y;
 
 	// A huge jump is a cursor warp (window focus, resolution change), not real movement.
 	if ( abs( diff_x ) > 2000 || abs( diff_y ) > 2000 )
@@ -374,23 +410,13 @@ void IN_MouseMove( float frametime, usercmd_t *cmd )
 		else
 			viewangles[YAW] -= m_yaw->value * mouse_x;
 
-		if ( in_mlook.state & 1 )
-			V_StopPitchDrift();
-
-		if ( ( in_mlook.state & 1 ) && !( in_strafe.state & 1 ) )
+		if ( !( in_strafe.state & 1 ) )
 		{
 			viewangles[PITCH] += m_pitch->value * mouse_y;
 			if ( viewangles[PITCH] > cl_pitchdown->value )
 				viewangles[PITCH] = cl_pitchdown->value;
 			if ( viewangles[PITCH] < -cl_pitchup->value )
 				viewangles[PITCH] = -cl_pitchup->value;
-		}
-		else
-		{
-			if ( ( in_strafe.state & 1 ) && gEngfuncs.GetMaxClients() == 1 )
-				viewangles[PITCH] = 0.0f;
-			else
-				cmd->forwardmove -= m_forward->value * mouse_y;
 		}
 
 		viewangles[YAW] = NormalizeYaw( viewangles[YAW] );
@@ -675,6 +701,8 @@ void IN_Init( void )
 	m_filter = gEngfuncs.pfnRegisterVariable( "m_filter", "0", FCVAR_ARCHIVE );
 	sensitivity = gEngfuncs.pfnRegisterVariable( "sensitivity", "3", FCVAR_ARCHIVE );
 	m_input = gEngfuncs.pfnRegisterVariable( "m_input", "1", FCVAR_ARCHIVE );
+	m_mode = gEngfuncs.pfnRegisterVariable( "m_mode", "0", FCVAR_ARCHIVE );
+	m_debug = gEngfuncs.pfnRegisterVariable( "m_debug", "0", 0 );
 
 	m_customaccel = gEngfuncs.pfnRegisterVariable( "m_customaccel", "0", FCVAR_ARCHIVE );
 	m_customaccel_scale = gEngfuncs.pfnRegisterVariable( "m_customaccel_scale", "0.04", FCVAR_ARCHIVE );
