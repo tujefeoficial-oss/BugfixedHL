@@ -58,7 +58,7 @@ extern cvar_t *cl_pitchspeed;
 extern cvar_t *cl_movespeedkey;
 
 cvar_t *m_input;
-static cvar_t *m_mode;   // 0: delta between cursor samples, 1: delta from window center (+recenter)
+static cvar_t *m_mode;   // 0: cursor sample delta, 1: delta from window center, 2: Raw Input (default)
 static cvar_t *m_debug;  // 1: print raw cursor/center values to the console
 cvar_t *m_filter;
 cvar_t *sensitivity;
@@ -161,6 +161,118 @@ static float NormalizeYaw( float yaw )
 	return yaw;
 }
 
+// ---------------------------------------------------------------------------
+// Raw Input (m_mode 2). Xash3D keeps the cursor pinned in the window, so cursor
+// positions never change. Raw Input gives real relative motion. A hidden
+// message-only window receives WM_INPUT; its window procedure accumulates the
+// motion no matter which message pump dispatches it.
+// ---------------------------------------------------------------------------
+
+static HWND  g_hRawWnd = NULL;
+static bool  g_rawReady = false;
+static bool  g_rawClassRegistered = false;
+static LONG  g_rawDX = 0, g_rawDY = 0;
+
+static LRESULT CALLBACK RawInputWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
+{
+	if ( uMsg == WM_INPUT )
+	{
+		RAWINPUT ri;
+		UINT size = sizeof( ri );
+
+		if ( GetRawInputData( (HRAWINPUT)lParam, RID_INPUT, &ri, &size, sizeof( RAWINPUTHEADER ) ) != (UINT)-1 &&
+			ri.header.dwType == RIM_TYPEMOUSE &&
+			!( ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE ) )
+		{
+			g_rawDX += ri.data.mouse.lLastX;
+			g_rawDY += ri.data.mouse.lLastY;
+		}
+	}
+
+	return DefWindowProc( hWnd, uMsg, wParam, lParam );
+}
+
+static void Raw_Init( void )
+{
+	if ( g_rawReady )
+		return;
+
+	HINSTANCE hInst = GetModuleHandle( NULL );
+
+	if ( !g_rawClassRegistered )
+	{
+		WNDCLASSA wc;
+		memset( &wc, 0, sizeof( wc ) );
+		wc.lpfnWndProc = RawInputWndProc;
+		wc.hInstance = hInst;
+		wc.lpszClassName = "BugfixedHLRawInput";
+
+		if ( !RegisterClassA( &wc ) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS )
+			return;
+
+		g_rawClassRegistered = true;
+	}
+
+	g_hRawWnd = CreateWindowExA( 0, "BugfixedHLRawInput", "", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, hInst, NULL );
+	if ( !g_hRawWnd )
+		return;
+
+	RAWINPUTDEVICE rid;
+	rid.usUsagePage = 0x01; // generic desktop
+	rid.usUsage = 0x02;     // mouse
+	rid.dwFlags = RIDEV_INPUTSINK;
+	rid.hwndTarget = g_hRawWnd;
+
+	if ( !RegisterRawInputDevices( &rid, 1, sizeof( rid ) ) )
+	{
+		DestroyWindow( g_hRawWnd );
+		g_hRawWnd = NULL;
+		return;
+	}
+
+	g_rawDX = g_rawDY = 0;
+	g_rawReady = true;
+}
+
+static void Raw_Shutdown( void )
+{
+	if ( !g_rawReady )
+		return;
+
+	RAWINPUTDEVICE rid;
+	rid.usUsagePage = 0x01;
+	rid.usUsage = 0x02;
+	rid.dwFlags = RIDEV_REMOVE;
+	rid.hwndTarget = NULL;
+	RegisterRawInputDevices( &rid, 1, sizeof( rid ) );
+
+	if ( g_hRawWnd )
+		DestroyWindow( g_hRawWnd );
+
+	g_hRawWnd = NULL;
+	g_rawReady = false;
+}
+
+// Deliver any pending WM_INPUT messages of our window to its window procedure.
+static void Raw_Pump( void )
+{
+	MSG msg;
+
+	if ( !g_rawReady )
+		return;
+
+	while ( PeekMessage( &msg, g_hRawWnd, WM_INPUT, WM_INPUT, PM_REMOVE ) )
+		DispatchMessage( &msg );
+}
+
+// Throw away whatever motion piled up while the mouse was not in use.
+static void Raw_Flush( void )
+{
+	Raw_Pump();
+	g_rawDX = 0;
+	g_rawDY = 0;
+}
+
 // Drop every residual value so nothing carries over into the next frame.
 static void ResetMouseDeltas( void )
 {
@@ -171,6 +283,7 @@ static void ResetMouseDeltas( void )
 	old_mouse_x = 0.0f;
 	old_mouse_y = 0.0f;
 	have_prev_pos = false;
+	Raw_Flush();
 }
 
 void Force_CenterView_f( void )
@@ -324,6 +437,19 @@ void IN_MouseMove( float frametime, usercmd_t *cmd )
 	gEngfuncs.GetViewAngles( (float *)viewangles );
 	V_StopPitchDrift();
 
+	if ( m_debug->value )
+	{
+		// Once per second: which gate (if any) is blocking mouse look.
+		static float next_report = 0.0f;
+		float now = gEngfuncs.GetClientTime();
+		if ( now >= next_report )
+		{
+			next_report = now + 1.0f;
+			gEngfuncs.Con_Printf( "mouse gates: mouseactive=%d initialized=%d visible=%d inuse=%d intermission=%d m_mode=%d\n",
+				mouseactive, mouseinitialized, g_iVisibleMouse, iMouseInUse, gHUD.m_iIntermission, (int)m_mode->value );
+		}
+	}
+
 	if ( iMouseInUse || g_iVisibleMouse || gHUD.m_iIntermission || !CheckIsMouseInGame() )
 	{
 		ResetMouseDeltas();
@@ -331,8 +457,26 @@ void IN_MouseMove( float frametime, usercmd_t *cmd )
 	}
 
 	int diff_x, diff_y;
+	int mode = (int)m_mode->value;
 
-	if ( m_mode->value != 0 )
+	if ( mode == 2 && !g_rawReady )
+		mode = 0; // Raw Input unavailable: fall back to cursor samples
+
+	if ( mode == 2 )
+	{
+		// Mode 2: relative motion from Raw Input. Not affected by where the engine
+		// keeps the cursor, and nothing is left over once it has been consumed.
+		Raw_Pump();
+
+		diff_x = (int)g_rawDX;
+		diff_y = (int)g_rawDY;
+		g_rawDX = 0;
+		g_rawDY = 0;
+
+		if ( m_debug->value && ( diff_x != 0 || diff_y != 0 ) )
+			gEngfuncs.Con_Printf( "m_mode 2: raw %d %d\n", diff_x, diff_y );
+	}
+	else if ( mode == 1 )
 	{
 		// Mode 1: classic Valve behaviour. Delta = cursor - window center, then
 		// the cursor is put back in the center.
@@ -343,7 +487,7 @@ void IN_MouseMove( float frametime, usercmd_t *cmd )
 		if ( !GetCursorPos( &pt ) )
 			return;
 
-		if ( m_debug->value )
+		if ( m_debug->value && ( pt.x != cx || pt.y != cy ) )
 			gEngfuncs.Con_Printf( "m_mode 1: cursor %d %d center %d %d\n", (int)pt.x, (int)pt.y, cx, cy );
 
 		SetCursorPos( cx, cy );
@@ -362,7 +506,7 @@ void IN_MouseMove( float frametime, usercmd_t *cmd )
 		// Mode 0: difference between two consecutive engine cursor samples.
 		gEngfuncs.GetMousePosition( &cur_x, &cur_y );
 
-		if ( m_debug->value )
+		if ( m_debug->value && ( cur_x != prev_pos_x || cur_y != prev_pos_y ) )
 			gEngfuncs.Con_Printf( "m_mode 0: pos %d %d\n", cur_x, cur_y );
 
 		if ( !have_prev_pos )
@@ -701,7 +845,7 @@ void IN_Init( void )
 	m_filter = gEngfuncs.pfnRegisterVariable( "m_filter", "0", FCVAR_ARCHIVE );
 	sensitivity = gEngfuncs.pfnRegisterVariable( "sensitivity", "3", FCVAR_ARCHIVE );
 	m_input = gEngfuncs.pfnRegisterVariable( "m_input", "1", FCVAR_ARCHIVE );
-	m_mode = gEngfuncs.pfnRegisterVariable( "m_mode", "0", FCVAR_ARCHIVE );
+	m_mode = gEngfuncs.pfnRegisterVariable( "m_mode", "2", FCVAR_ARCHIVE );
 	m_debug = gEngfuncs.pfnRegisterVariable( "m_debug", "0", 0 );
 
 	m_customaccel = gEngfuncs.pfnRegisterVariable( "m_customaccel", "0", FCVAR_ARCHIVE );
@@ -733,6 +877,7 @@ void IN_Init( void )
 	gEngfuncs.pfnAddCommand( "joyadvancedupdate", Joy_AdvancedUpdate_f );
 
 	IN_StartupMouse();
+	Raw_Init();
 	IN_StartupJoystick();
 
 	if ( joy_avail )
@@ -742,6 +887,7 @@ void IN_Init( void )
 void IN_Shutdown( void )
 {
 	IN_DeactivateMouse();
+	Raw_Shutdown();
 	mouseinitialized = 0;
 }
 
